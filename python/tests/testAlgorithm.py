@@ -358,6 +358,50 @@ class TestGurobi(unittest.TestCase):
         results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
         self.assertAlmostEqual(results.loss, self.bruteForce(problem))
 
+    def testRange(self):
+        """Test that preserving the range solves to the brute force minimum"""
+        loss = Loss([objective.Preserve(metric.range)])
+        problem = Problem(self.dataset, loss, size=3)
+        results = Solver(Gurobi(tolerance=0))(problem)
+        self.assertAlmostEqual(results.loss, self.bruteForce(problem))
+
+    def testRangeSigns(self):
+        """Test the range encoding on negative, straddling and positive
+        data, where naive selected-extreme encodings break on signs"""
+        rng = np.random.default_rng(2)
+        for shift in (-10.0, 0.0, 10.0):
+            data = rng.normal(size=(10, 2)) + shift
+            problem = Problem(Dataset(data),
+                              Loss([objective.Preserve(metric.range)]),
+                              size=3)
+            results = Solver(Gurobi(tolerance=0))(problem)
+            self.assertAlmostEqual(results.loss, self.bruteForce(problem),
+                                   msg=f"shifted by {shift}")
+
+    def testCoverage(self):
+        """Test that discrete coverage solves to the brute force minimum"""
+        rng = np.random.default_rng(0)
+        dataset = Dataset(rng.normal(size=(10, 2)))
+        dataset.root.discretize(bins=3).encode(name="bins")
+        loss = Loss([objective.DiscreteCoverage(on="bins")])
+        problem = Problem(dataset, loss, size=3)
+        results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
+        self.assertAlmostEqual(results.loss, self.bruteForce(problem))
+
+    def testExperimentBlend(self):
+        """Test the experiments' mean, range and coverage blend solves
+        to the brute force minimum"""
+        rng = np.random.default_rng(1)
+        dataset = Dataset(rng.normal(size=(10, 2)))
+        dataset.root.discretize(bins=3).encode(name="bins")
+        loss = Loss([objective.Preserve(metric.mean),
+                     objective.Preserve(metric.range),
+                     objective.DiscreteCoverage(on="bins")],
+                    scalarization.WeightedSum([1.0, 1.0, 1.0]))
+        problem = Problem(dataset, loss, size=3)
+        results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
+        self.assertAlmostEqual(results.loss, self.bruteForce(problem))
+
     def testNormalized(self):
         """Test that a normalized loss solves to the brute force minimum,
         including through the negative values a tight utopia allows"""

@@ -112,18 +112,39 @@ class Preserve(Objective):
         Raises:
             ValueError: If the metric or norm order has no MIP encoding
         """
-        if self._metric is not metric.mean or self._p != 1:
+        if self._p != 1 or self._metric not in (metric.mean, metric.range):
             raise ValueError(f"No encoding for metric {self._metric.__name__}")
 
         data = dataset[self._on]
-        datasetMetric = dataset.evaluate(self._metric, self._on)
-        subsetMetric = (data.T @ z) / size # constant size fixed
+        if self._metric is metric.mean:
+            datasetMetric = dataset.evaluate(self._metric, self._on)
+            subsetMetric = (data.T @ z) / size # constant size fixed
 
-        # per-feature absolute differences linearized with nonnegative t
-        t = model.addMVar(data.shape[1])
-        model.addConstr(t >= subsetMetric - datasetMetric)
-        model.addConstr(t >= datasetMetric - subsetMetric)
-        return t.sum()
+            # per-feature absolute differences linearized with nonnegative t
+            t = model.addMVar(data.shape[1])
+            model.addConstr(t >= subsetMetric - datasetMetric)
+            model.addConstr(t >= datasetMetric - subsetMetric)
+            return t.sum()
+
+        # a subset's range sits inside the dataset's, so the error is the
+        # span lost, with the subset's exact extremes as max and min over
+        # each item's value if selected and a neutral end if not
+        lows = data.min(axis=0)
+        highs = data.max(axis=0)
+        error = 0
+        for feature in range(data.shape[1]):
+            column = data[:, feature]
+            low, high = float(lows[feature]), float(highs[feature])
+            ends = []
+            for filler, extreme in ((low, model.addGenConstrMax),
+                                    (high, model.addGenConstrMin)):
+                values = model.addMVar(len(column), lb=low, ub=high)
+                model.addConstr(values == column * z + filler * (1 - z))
+                end = model.addVar(lb=low, ub=high)
+                extreme(end, values.tolist())
+                ends.append(end)
+            error += (high - low) - (ends[0] - ends[1])
+        return error
 
 
 class Distinctness(Objective):
@@ -491,11 +512,33 @@ class DiscreteCoverage(Objective):
             raise ValueError("Transform is not one hot encoded")
         return data.shape[1]
 
+    def encode(
+        self,
+        model: Any,
+        z: Any,
+        dataset: Dataset,
+        size: int
+    ) -> Any:
+        """
+        Encode the objective as a MIP expression of z
+
+        Args:
+            model: The MIP model to encode the objective into
+            z: The subset decision variables, one binary per dataset item
+            dataset: The dataset to apply subset selection to
+            size: The size of the subset to select
+        """
+        data = dataset[self._on]
+        categories = dataset.evaluate(self._categories, self._on)
+
+        # a category counts covered at most once however many items hit it
+        covered = model.addMVar(data.shape[1], ub=1.0)
+        model.addConstr(covered <= data.T @ z)
+        return (categories - covered.sum()) / categories
+
     def utopia(self, dataset: Dataset, size: int) -> float | None:
         """
-        The best achievable value, known when each item covers exactly
-        one category: every category covered, or one per item; an item
-        covering several leaves the optimum to be measured
+        The best achievable value is when every category is covered
 
         Args:
             dataset: The dataset selected from

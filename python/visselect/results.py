@@ -110,6 +110,13 @@ class Results:
         return list(self._losses)
 
     @property
+    def seed(self) -> int | None:
+        """
+        The seed used in the solve, for reproducibility
+        """
+        return self._seed
+
+    @property
     def evaluations(self) -> int:
         """
         The number of evaluations recorded so far, counted whether or not

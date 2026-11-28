@@ -40,6 +40,7 @@ class TestResults(unittest.TestCase):
         self.assertEqual(results.losses, [2.0, 2.0, 1.0, 3.0])
         self.assertEqual(results.times, [0.1, 0.2, 0.3, 0.4])
         self.assertEqual(results.evaluations, 4)
+        self.assertIsNone(results.seed)
         assert_array_equal(results.subset._indicator, [False, True, True])
 
     def testNoLog(self):
