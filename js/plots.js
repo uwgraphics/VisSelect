@@ -14,6 +14,7 @@ const plots = {
         labelSize: "inherit",
         color: "var(--green)",
         markedColor: "var(--dark-green)",
+        errorColor: "var(--orange)", // of the error bars and markers
         fade: 0.4, // the opacity of the unmarked items
         radius: 4,
         lineColor: "var(--orange)",
@@ -74,6 +75,27 @@ const plots = {
             .style("opacity", i => marked.has(i) ? 1 : spec.fade)
             .filter(i => marked.has(i))
             .raise(); // draw the marked items over the rest
+
+        // error indicators in data coordinates: segments between a
+        // dataset value and the subset's, and markers at single values,
+        // hollow for the dataset's and filled for the subset's
+        const indicators = spec.indicators ?? {};
+        const drawn = svg.append("g");
+        for (const [x1, y1, x2, y2] of indicators.segments ?? []) {
+            drawn.append("line")
+                .attr("x1", x(x1)).attr("y1", y(y1))
+                .attr("x2", x(x2)).attr("y2", y(y2))
+                .style("stroke", spec.errorColor)
+                .style("stroke-width", 3);
+        }
+        for (const point of indicators.points ?? []) {
+            drawn.append("circle")
+                .attr("cx", x(point.x)).attr("cy", y(point.y))
+                .attr("r", point.filled ? 4 : 5)
+                .style("stroke", spec.errorColor)
+                .style("stroke-width", 1.5)
+                .style("fill", point.filled ? spec.errorColor : "none");
+        }
 
         return svg.node();
     },
@@ -161,6 +183,62 @@ const plots = {
                 .style("font-size", spec.labelSize)
                 .style("fill", "currentColor")
                 .text(names[feature]);
+        }
+
+        // error indicators on the feature axes: capped bars between a
+        // dataset value and the subset's, and markers at single values,
+        // hollow for the dataset's and filled for the subset's
+        const indicators = spec.indicators ?? {};
+        const drawn = svg.append("g");
+        for (const bar of indicators.bars ?? []) {
+            const at = x(bar.feature);
+            const ends = [ys[bar.feature](bar.low),
+                          ys[bar.feature](bar.high)];
+            drawn.append("line")
+                .attr("x1", at).attr("y1", ends[0])
+                .attr("x2", at).attr("y2", ends[1])
+                .style("stroke", spec.errorColor)
+                .style("stroke-width", 3);
+            for (const end of ends) { // the caps of the bar
+                drawn.append("line")
+                    .attr("x1", at - 7).attr("y1", end)
+                    .attr("x2", at + 7).attr("y2", end)
+                    .style("stroke", spec.errorColor)
+                    .style("stroke-width", 2);
+            }
+        }
+        for (const point of indicators.points ?? []) {
+            const color = point.color ?? spec.errorColor;
+            drawn.append("circle")
+                .attr("cx", x(point.feature))
+                .attr("cy", ys[point.feature](point.value))
+                .attr("r", point.r ?? (point.filled ? 4 : 5))
+                .style("stroke", color)
+                .style("stroke-width", 1.5)
+                .style("fill", point.filled ? color : "none");
+        }
+
+        // a dot where each pair of marked lines crosses between axes
+        if (indicators.crossings) {
+            const items = [...marked];
+            for (let feature = 0; feature + 1 < data.length; feature++) {
+                const sides = [x(feature), x(feature + 1)];
+                const at = item => [ys[feature](data[feature][item]),
+                    ys[feature + 1](data[feature + 1][item])];
+                for (const [i, a] of items.entries()) {
+                    const [a0, a1] = at(a);
+                    for (const b of items.slice(i + 1)) {
+                        const [b0, b1] = at(b);
+                        if ((a0 - b0) * (a1 - b1) >= 0) continue;
+                        const t = (a0 - b0) / ((a0 - b0) - (a1 - b1));
+                        drawn.append("circle")
+                            .attr("cx", sides[0] + t * (sides[1] - sides[0]))
+                            .attr("cy", a0 + t * (a1 - a0))
+                            .attr("r", 2.5)
+                            .style("fill", spec.errorColor);
+                    }
+                }
+            }
         }
 
         return svg.node();

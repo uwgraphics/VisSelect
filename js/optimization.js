@@ -5,7 +5,9 @@ import {
     fitted, infoField, lockControls, options, readSettings, settingInputs,
     tip
 } from "./fields.js";
-import {clearLossChart, showLoss, showSubset, startLoss} from "./charts.js";
+import {
+    clearLossChart, showLoss, showSubset, showTerms, startLoss
+} from "./charts.js";
 
 const optimizationControls = document.getElementById("optimizationControls");
 const algorithm = document.getElementById("algorithm");
@@ -100,6 +102,7 @@ async function select() {
 
     selectionInfo.textContent = "Selecting...";
     selectionInfo.classList.remove("error");
+    showTerms(request.objectives); // for the charts' error markers
     setRunning(true);
     improvements = [];
     startLoss(!("size" in request)); // any other sizing varies the size

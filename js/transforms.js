@@ -54,6 +54,15 @@ export function transformNames() {
 }
 
 /**
+ * Look up a stored transform's tree entry by name
+ * @param {string} name The transform's name
+ * @returns {Object|undefined} Its name, parent, transform and settings
+ */
+export function treeNode(name) {
+    return nodes.find(node => node.name === name);
+}
+
+/**
  * Remove the whole tree, drawn or being set up, when a new dataset
  * replaces the transforms it described
  */
@@ -311,8 +320,7 @@ async function apply() {
 async function refreshTree() {
     const response = await fetch("/tree");
     const tree = await response.json();
-    nodes = tree.map(node =>
-        ({name: node.name, parent: node.parent, details: [detailOf(node)]}));
+    nodes = tree.map(node => ({...node, details: [detailOf(node)]}));
 }
 
 /**

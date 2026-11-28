@@ -491,14 +491,17 @@ class DiscreteCoverage(Objective):
             raise ValueError("Transform is not one hot encoded")
         return data.shape[1]
 
-    def utopia(self, dataset: Dataset, size: int) -> float:
+    def utopia(self, dataset: Dataset, size: int) -> float | None:
         """
-        The best achievable value: every category covered, or as many as
-        the subset has items for
+        The best achievable value, known when each item covers exactly
+        one category: every category covered, or one per item; an item
+        covering several leaves the optimum to be measured
 
         Args:
             dataset: The dataset selected from
             size: The size of the subsets selected
         """
-        categories = dataset.evaluate(self._categories, self._on)
-        return max(0.0, 1.0 - size / categories)
+        data = dataset[self._on]
+        if np.any(data.sum(axis=1) != 1):
+            return None
+        return max(0.0, 1.0 - size / data.shape[1])

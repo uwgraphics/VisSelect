@@ -1,7 +1,7 @@
 // The scatterplot of the dataset and the line chart of the loss
 
-import {fitted} from "./fields.js";
-import {transformNames} from "./transforms.js";
+import {fitted, tip} from "./fields.js";
+import {transformNames, treeNode} from "./transforms.js";
 
 const chart = document.getElementById("chart");
 const lossChart = document.getElementById("lossChart");
@@ -15,6 +15,8 @@ const yAxisField = document.getElementById("yAxisField");
 const chartType = document.getElementById("chartType");
 const chartOn = document.getElementById("chartOn");
 const chartOnField = document.getElementById("chartOnField");
+const chartMarkers = document.getElementById("chartMarkers");
+const chartMarkersField = document.getElementById("chartMarkersField");
 const lossXAxis = document.getElementById("lossXAxis");
 const lossXAxisField = document.getElementById("lossXAxisField");
 
@@ -25,6 +27,7 @@ let subset = new Set(); // the indices of the items in the selected subset
 // the [evaluation, time, loss, size] of each new best subset
 let improvements = [];
 let sized = false; // whether the subset size varies, charted beside the loss
+let terms = []; // the solving loss's terms, for the error markers
 let evaluations = 1; // the number of evaluations of the selection so far
 let elapsed = 0; // the seconds the selection has run so far
 
@@ -50,6 +53,9 @@ export function setupCharts() {
 
     fitted(chartType);
     chartType.addEventListener("change", redraw);
+    fitted(chartMarkers);
+    chartMarkers.title = tip("chartMarkers");
+    chartMarkers.addEventListener("change", scheduleDraw);
 
     // which transform the chart shows, offered once there is more
     // than one, following the transform tree as it changes
@@ -147,6 +153,95 @@ export function showData(values) {
 export function showSubset(indices) {
     subset = indices;
     scheduleDraw();
+}
+
+/**
+ * Keep the solving loss's terms, for the charts' error markers of the
+ * terms that read the shown transform, and offer the Markers switch
+ * @param {Object[]} objectives The terms with their names and settings
+ */
+export function showTerms(objectives) {
+    terms = objectives ?? [];
+    chartMarkersField.hidden = terms.length === 0;
+    scheduleDraw();
+}
+
+/**
+ * The Preserve terms reading the shown transform, while the markers are
+ * on and a subset is marked
+ */
+function preserving() {
+    if (chartMarkers.value !== "on" || !subset.size) return [];
+    return terms.filter(term => term.name === "Preserve"
+        && (term.settings.on ?? "data") === chartOn.value);
+}
+
+/**
+ * The bins behind a coverage term, when the chart shows the view its
+ * discretize step read: the step's uniform bin count, or null
+ * @param {Object} term The DiscreteCoverage term
+ * @returns {number|null} The number of bins over each shown feature
+ */
+function coverageBins(term) {
+    let name = term.settings.on ?? "data";
+    for (let node = treeNode(name); node; node = treeNode(node.parent)) {
+        if (node.transform !== "discretize") continue;
+        if (node.settings.strategy && node.settings.strategy !== "uniform") {
+            return null; // other strategies' edges are not recomputable
+        }
+        return node.parent === chartOn.value
+            ? node.settings.bins ?? 5 : null;
+    }
+    return null;
+}
+
+/**
+ * The covered and uncovered bin markers of the coverage terms: one at
+ * each bin's centre on each axis, filled when the subset reaches it
+ * @returns {Object[]} The marker points for the chart
+ */
+function covering() {
+    if (chartMarkers.value !== "on" || !subset.size) return [];
+    const points = [];
+    const rows = [...subset];
+    for (const term of terms) {
+        if (term.name !== "DiscreteCoverage") continue;
+        const bins = coverageBins(term);
+        if (!bins) continue;
+        for (const [feature, values] of data.entries()) {
+            const low = d3.min(values);
+            const width = (d3.max(values) - low) / bins;
+            const reached = new Set(rows.map(row => Math.min(
+                Math.floor((values[row] - low) / width), bins - 1)));
+            for (let bin = 0; bin < bins; bin++) {
+                points.push(reached.has(bin)
+                    ? {feature, value: low + (bin + 0.5) * width,
+                       filled: true, r: 2, color: "currentColor"}
+                    : {feature, value: low + (bin + 0.5) * width,
+                       filled: false});
+            }
+        }
+    }
+    return points;
+}
+
+/**
+ * A metric of one shown feature over the dataset and over the subset
+ * @param {string} metric The metric's name
+ * @param {number} feature The index of the feature in the shown data
+ * @returns {number[][]} [dataset, subset] value pairs, one per bar
+ */
+function measured(metric, feature) {
+    const all = data[feature];
+    const picked = [...subset].map(item => all[item]);
+    if (metric === "mean") {
+        return [[d3.mean(all), d3.mean(picked)]];
+    }
+    if (metric === "range") { // both ends of the span
+        return [[d3.min(all), d3.min(picked)],
+                [d3.max(all), d3.max(picked)]];
+    }
+    return [];
 }
 
 /**
@@ -269,8 +364,24 @@ function drawParallelCoordinates(data, subset) {
     const names = numbered
         ? features.map(name => `Feature ${name}`) : features;
 
+    // metric error bars on each axis, dataset value to subset value
+    const bars = [];
+    for (const term of preserving()) {
+        for (const feature of data.keys()) {
+            for (const [low, high] of
+                    measured(term.settings.metric, feature)) {
+                bars.push({feature, low, high});
+            }
+        }
+    }
+
+    const crossings = chartMarkers.value === "on" && subset.size > 0
+        && terms.some(term => term.name === "Crossings"
+            && (term.settings.on ?? "data") === chartOn.value);
+
     chart.replaceChildren(plots.parallelCoordinates(data,
-        {...styling, width, marked: subset, features: names}));
+        {...styling, width, marked: subset, features: names,
+         indicators: {bars, points: covering(), crossings}}));
 }
 
 /**

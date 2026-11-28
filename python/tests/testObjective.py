@@ -378,6 +378,11 @@ class TestDiscreteCoverage(unittest.TestCase):
         coverage = objective.DiscreteCoverage()
         self.assertEqual(coverage.utopia(dataset, 2), 0.0)
         self.assertEqual(coverage.utopia(dataset, 1), 0.5)
+
+        # an item covering several categories leaves no closed form
+        twoHot = Dataset(np.array([[1.0, 0.0, 0.0, 1.0],
+                                   [0.0, 1.0, 1.0, 0.0]]))
+        self.assertIsNone(coverage.utopia(twoHot, 1))
         self.assertEqual(objective.Crossings.utopia, 0.0)
         self.assertEqual(objective.Overdraw.utopia, 0.0)
 

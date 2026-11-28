@@ -171,6 +171,17 @@ class TestSolver(unittest.TestCase):
         utopia, nadir, _ = solver.calibrate(dataset, mixed, size=3)
         self.assertEqual((utopia[0], nadir[0]), (0.0, 1.0))
 
+    def testCoverageMeasuredMultiHot(self):
+        """Test that coverage of rows holding several ones calibrates by
+        measurement, so the loss cannot end below zero"""
+        rng = np.random.default_rng(0)
+        dataset = Dataset(rng.normal(size=(20, 2)))
+        dataset.root.discretize(bins=3).encode(name="bins") # two groups
+        coverage = objective.DiscreteCoverage(on="bins")
+        results = Solver(Greedy(seed=0))(
+            Problem(dataset, Loss([coverage]), size=4))
+        self.assertGreaterEqual(results.loss, 0.0)
+
     def testCalibrateDeclared(self):
         """Test that a declared utopia replaces the measured one"""
         rng = np.random.default_rng(0)
