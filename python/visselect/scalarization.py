@@ -55,18 +55,25 @@ class Chebyshev:
 
         return np.max(self._weights * vector)
 
-    def encode(
+    def c(self) -> dict:
+        """
+        The scalarization's C description: its weights and the maximum
+        as its combiner
+        """
+        return {"weights": self._weights, "maximum": True}
+
+    def mip(
         self,
         model: Any,
         expressions: Sequence[Any],
     ) -> Any:
         """
-        Encode the weighted maximum of the objectives' MIP expressions as a
+        Express the weighted maximum of the objectives' MIP expressions as a
         bound variable above every weighted term, which minimizing presses
         down onto the largest of them
 
         Args:
-            model: The MIP model to encode the scalarization into
+            model: The MIP model to express the scalarization in
             expressions: The objectives' MIP expressions to combine
 
         Raises:
@@ -139,16 +146,23 @@ class WeightedSum:
         
         return self._weights @ vector
 
-    def encode(
+    def c(self) -> dict:
+        """
+        The scalarization's C description: its weights and the sum as
+        its combiner
+        """
+        return {"weights": self._weights, "maximum": False}
+
+    def mip(
         self,
         model: Any,
         expressions: Sequence[Any],
     ) -> Any:
         """
-        Encode the linear scalarization of the objectives' MIP expressions
+        Express the linear scalarization of the objectives' MIP expressions
 
         Args:
-            model: The MIP model the loss is encoded into, not needed here
+            model: The MIP model the loss is expressed in, not needed here
             expressions: The objectives' MIP expressions to combine
 
         Raises:

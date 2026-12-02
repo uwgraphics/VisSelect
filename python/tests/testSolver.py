@@ -89,9 +89,9 @@ class TestSolver(unittest.TestCase):
     def testCalibrateRejects(self):
         """Test the constant-payoff calibration error, naming its culprit"""
         solver = Solver(Greedy(seed=0))
-        twice = [objective.Preserve(metric.mean),
-                 objective.Preserve(metric.mean)]
-        with self.assertRaisesRegex(ValueError, "Preserve has no range"):
+        twice = [objective.Distinctness(), objective.Distinctness()]
+        with self.assertRaisesRegex(ValueError,
+                                    "Distinctness has no range"):
             solver.calibrate(self.dataset, twice, size=5)
 
     def testCalibrateSingle(self):
@@ -108,35 +108,36 @@ class TestSolver(unittest.TestCase):
         self.assertGreater(nadir[0], 0.0)
 
         # an undeclared one is solved for, once: the measure is remembered
-        preserve = objective.Preserve(metric.mean)
-        utopia, nadir, results = solver.calibrate(dataset, [preserve], size=5)
+        distinct = objective.Distinctness()
+        utopia, nadir, results = solver.calibrate(dataset, [distinct], size=5)
         self.assertEqual(len(results), 1)
         self.assertLess(utopia[0], nadir[0])
-        again, _, results = solver.calibrate(dataset, [preserve], size=5)
+        again, _, results = solver.calibrate(dataset, [distinct], size=5)
         self.assertEqual((again, results), (utopia, []))
 
         # later lone solves then normalize against the remembered utopia:
         # the same deterministic solve reaches it, so the loss is zero
-        auto = solver(Problem(dataset, Loss([preserve]), size=5))
+        auto = solver(Problem(dataset, Loss([distinct]), size=5))
         self.assertAlmostEqual(auto.loss, 0.0)
 
     def testUtopiaCacheQuality(self):
         """Test that the cache only improves and skips stopped solves"""
         rng = np.random.default_rng(0)
         dataset = Dataset(rng.normal(size=(20, 3)))
-        solver = Solver(Greedy(seed=0))
+        solver = Solver(Greedy(seed=2)) # a start below the random
+        # mean, so the stopped bounds below still hold a range
 
         # a stopped calibration solve is not remembered
-        preserve = objective.Preserve(metric.mean)
-        key = (preserve, dataset, 5)
-        solver.calibrate(dataset, [preserve], size=5,
+        spread = objective.Spread()
+        key = (spread, dataset, 5)
+        solver.calibrate(dataset, [spread], size=5,
                          callback=lambda results: False)
         self.assertNotIn(key, solver._utopias)
 
         # a better earlier measurement survives a worse payoff column
         solver._utopias[key] = -100.0
         utopia, _, _ = solver.calibrate(
-            dataset, [preserve, objective.Distinctness()], size=5)
+            dataset, [spread, objective.Distinctness()], size=5)
         self.assertEqual(utopia[0], -100.0)
         self.assertEqual(solver._utopias[key], -100.0)
 
@@ -144,7 +145,7 @@ class TestSolver(unittest.TestCase):
         # the same seeded start, so the constant column raises
         distinct = objective.Distinctness()
         with self.assertRaisesRegex(ValueError, "no range"):
-            solver.calibrate(dataset, [preserve, distinct], size=5,
+            solver.calibrate(dataset, [spread, distinct], size=5,
                              callback=lambda results: False)
         self.assertNotIn((distinct, dataset, 5), solver._utopias)
 
@@ -217,6 +218,18 @@ class TestSolver(unittest.TestCase):
         expected = (raw.loss - utopia[0]) / (nadir[0] - utopia[0])
         self.assertAlmostEqual(auto.loss, expected)
 
+    def testCompiledDefaults(self):
+        """Test a compiled solve through the solver's default path:
+        calibration, normalized loss, and the declared optimum finish"""
+        rng = np.random.default_rng(5)
+        dataset = Dataset((rng.random((60, 6)) < 0.3).astype(float))
+        problem = Problem(dataset, Loss([objective.DiscreteCoverage()]),
+                          size=8)
+        results = Solver(Greedy(seed=1, compiled=True))(problem, log=False)
+        self.assertEqual(results.status, "finished")
+        self.assertEqual(results.loss, 0.0) # the declared optimum, so
+        self.assertIsNone(results.total)    # the solve finished early
+
     def testVariableSizeGate(self):
         """Test that a variable size problem needs a declaring algorithm"""
         variable = Problem(self.dataset, self.loss, epsilon=0.5)
@@ -235,7 +248,8 @@ class TestSolver(unittest.TestCase):
 
     def testBest(self):
         """Test that the results keep the lowest loss and its frozen subset"""
-        results = Solver(Random(samples=20, seed=0))(self.problem)
+        results = Solver(Random(samples=20, seed=0))(
+            self.problem, calibrate=False)
         self.assertEqual(len(results.losses), 20)
         self.assertEqual(results._loss, min(results.losses))
         self.assertEqual(results._loss, float(self.problem.loss(results.subset)))

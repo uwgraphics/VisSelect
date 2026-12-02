@@ -57,6 +57,10 @@ class TestHull(unittest.TestCase):
         square = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]])
         self.assertAlmostEqual(metric.hull(square), 1.0)
 
+    def testDegenerate(self):
+        """Test that too few points for a hull measure 0"""
+        self.assertEqual(metric.hull(np.array([[0.0, 0.0], [1.0, 1.0]])), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

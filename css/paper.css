@@ -1,0 +1,21 @@
+/* --- Paper Font Faces ----------------------------------------------------- */
+@font-face {
+    font-family: "Paper Serif";
+    src: url("/fonts/texgyretermes-regular.otf");
+    font-weight: normal;
+}
+@font-face {
+    font-family: "Paper Serif";
+    src: url("/fonts/texgyretermes-bold.otf");
+    font-weight: bold;
+}
+@font-face {
+    font-family: "Paper Sans";
+    src: url("/fonts/texgyreheros-regular.otf");
+    font-weight: normal;
+}
+@font-face {
+    font-family: "Paper Sans";
+    src: url("/fonts/texgyreheros-bold.otf");
+    font-weight: bold;
+}

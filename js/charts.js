@@ -15,6 +15,8 @@ const yAxisField = document.getElementById("yAxisField");
 const chartType = document.getElementById("chartType");
 const chartOn = document.getElementById("chartOn");
 const chartOnField = document.getElementById("chartOnField");
+const chartSet = document.getElementById("chartSet");
+const chartSetField = document.getElementById("chartSetField");
 const chartMarkers = document.getElementById("chartMarkers");
 const chartMarkersField = document.getElementById("chartMarkersField");
 const lossXAxis = document.getElementById("lossXAxis");
@@ -56,6 +58,9 @@ export function setupCharts() {
     fitted(chartMarkers);
     chartMarkers.title = tip("chartMarkers");
     chartMarkers.addEventListener("change", scheduleDraw);
+    fitted(chartSet);
+    chartSet.title = tip("chartSet");
+    chartSet.addEventListener("change", scheduleDraw);
 
     // which transform the chart shows, offered once there is more
     // than one, following the transform tree as it changes
@@ -143,6 +148,8 @@ export function showFeatures(names) {
 export function showData(values) {
     data = values;
     subset = new Set();
+    chartSet.value = "both";
+    chartSetField.hidden = true;
     redraw();
 }
 
@@ -152,6 +159,7 @@ export function showData(values) {
  */
 export function showSubset(indices) {
     subset = indices;
+    if (indices.size) chartSetField.hidden = false;
     scheduleDraw();
 }
 
@@ -167,11 +175,27 @@ export function showTerms(objectives) {
 }
 
 /**
+ * The subset as the Set control shows it: none while the chart shows
+ * the dataset alone, so the markers rest like before a selection
+ */
+function shownSubset() {
+    return chartSet.value === "dataset" ? new Set() : subset;
+}
+
+/**
+ * The Set control's style: the unmarked items vanish while the chart
+ * shows the subset alone, keeping the dataset's axis extents
+ */
+function shownStyle() {
+    return chartSet.value === "subset" ? {fade: 0} : {};
+}
+
+/**
  * The Preserve terms reading the shown transform, while the markers are
  * on and a subset is marked
  */
 function preserving() {
-    if (chartMarkers.value !== "on" || !subset.size) return [];
+    if (chartMarkers.value !== "on" || !shownSubset().size) return [];
     return terms.filter(term => term.name === "Preserve"
         && (term.settings.on ?? "data") === chartOn.value);
 }
@@ -201,9 +225,10 @@ function coverageBins(term) {
  * @returns {Object[]} The marker points for the chart
  */
 function covering() {
-    if (chartMarkers.value !== "on" || !subset.size) return [];
+    const shown = shownSubset();
+    if (chartMarkers.value !== "on" || !shown.size) return [];
     const points = [];
-    const rows = [...subset];
+    const rows = [...shown];
     for (const term of terms) {
         if (term.name !== "DiscreteCoverage") continue;
         const bins = coverageBins(term);
@@ -308,12 +333,12 @@ export function redraw() {
     yAxisField.hidden = parallel;
     plot.classList.toggle("wide", parallel); // half as tall, twice as wide
     if (parallel) {
-        drawParallelCoordinates(data, subset);
+        drawParallelCoordinates(data, shownSubset());
         return;
     }
     const x = Number(xFeature.value);
     const y = Number(yFeature.value);
-    drawScatterplot(data, x, y, subset);
+    drawScatterplot(data, x, y, shownSubset());
 }
 
 /**
@@ -346,7 +371,9 @@ function drawScatterplot(data, xIndex, yIndex, subset) {
     yAxisField.style.top = `${(margin.top + width - margin.bottom) / 2}px`;
 
     chart.replaceChildren(plots.scatterplot(data[xIndex], data[yIndex],
-        {...styling, width, marked: subset}));
+        {...styling, ...shownStyle(), width, marked: subset,
+         pad: 1.5 * markFraction()})); // the points lift off the axes
+         // by a touch more than their own radius
 }
 
 /**
@@ -380,7 +407,7 @@ function drawParallelCoordinates(data, subset) {
             && (term.settings.on ?? "data") === chartOn.value);
 
     chart.replaceChildren(plots.parallelCoordinates(data,
-        {...styling, width, marked: subset, features: names,
+        {...styling, ...shownStyle(), width, marked: subset, features: names,
          indicators: {bars, points: covering(), crossings}}));
 }
 

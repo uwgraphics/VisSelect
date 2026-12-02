@@ -2,7 +2,7 @@
 
 # third party
 import numpy as np
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, QhullError
 
 
 # --- Metric Functions ---------------------------------------------------------
@@ -32,5 +32,10 @@ def sum(array: np.ndarray) -> np.ndarray:
     return np.sum(array, axis=0)
 
 def hull(array: np.ndarray) -> float:
-    """The volume (area at two features) of the convex hull of the array"""
-    return ConvexHull(array).volume
+    """The volume (area at two features) of the convex hull of the array,
+    0 for a hull without volume: too few points to span the features, or
+    points lying on a flat"""
+    try:
+        return ConvexHull(array).volume
+    except QhullError:
+        return 0.0

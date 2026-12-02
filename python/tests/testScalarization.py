@@ -58,16 +58,16 @@ class TestWeightedSum(ScalarizationTestCase):
         with self.assertRaises(ValueError):
             linear(self.vector)
 
-    def testEncodeDefaultWeights(self):
-        """Test that encoding with no weights sums the expressions"""
+    def testMipDefaultWeights(self):
+        """Test that the MIP with no weights sums the expressions"""
         linear = scalarization.WeightedSum()
-        self.assertEqual(linear.encode(None, [2.0, 3.0]), 5.0)
+        self.assertEqual(linear.mip(None, [2.0, 3.0]), 5.0)
 
-    def testEncodeDifferentLengths(self):
-        """Test weights and expressions of differing lengths raise encoding"""
+    def testMipDifferentLengths(self):
+        """Test weights and expressions of differing lengths raise"""
         linear = scalarization.WeightedSum([1.0])
         with self.assertRaises(ValueError):
-            linear.encode(None, [2.0, 3.0])
+            linear.mip(None, [2.0, 3.0])
 
 class TestChebyshev(ScalarizationTestCase):
     """
@@ -100,11 +100,11 @@ class TestChebyshev(ScalarizationTestCase):
         with self.assertRaises(ValueError):
             largest(self.vector)
 
-    def testEncodeDifferentLengths(self):
-        """Test weights and expressions of differing lengths raise encoding"""
+    def testMipDifferentLengths(self):
+        """Test weights and expressions of differing lengths raise"""
         largest = scalarization.Chebyshev([1.0])
         with self.assertRaises(ValueError):
-            largest.encode(None, [2.0, 3.0])
+            largest.mip(None, [2.0, 3.0])
 
 if __name__ == "__main__":
     unittest.main()

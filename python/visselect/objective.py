@@ -49,6 +49,8 @@ class Preserve(Objective):
     Minimize the difference between the dataset and subset in terms of a metric
     """
 
+    utopia = 0.0 # the best achievable value: the metric matched exactly
+
     def __init__(
         self,
         metric: Callable,
@@ -93,7 +95,7 @@ class Preserve(Objective):
         # Otherwise, use np.linalg.norm for array-like metric results
         return np.linalg.norm(datasetMetric - subsetMetric, ord=self._p)
 
-    def encode(
+    def mip(
         self,
         model: Any,
         z: Any,
@@ -101,24 +103,29 @@ class Preserve(Objective):
         size: int
     ) -> Any:
         """
-        Encode the objective as a MIP expression of z
+        Express the objective as a MIP expression of z
 
         Args:
-            model: The MIP model to encode the objective into
+            model: The MIP model to express the objective in
             z: The subset decision variables, one binary per dataset item
             dataset: The dataset to apply subset selection to
             size: The size of the subset to select
 
         Raises:
-            ValueError: If the metric or norm order has no MIP encoding
+            ValueError: If the metric or norm order has no MIP expression
         """
-        if self._p != 1 or self._metric not in (metric.mean, metric.range):
-            raise ValueError(f"No encoding for metric {self._metric.__name__}")
+        supported = (metric.mean, metric.sum, metric.variance,
+                     metric.range, metric.max, metric.min)
+        if self._p != 1 or self._metric not in supported:
+            raise ValueError(
+                f"No MIP expression for metric {self._metric.__name__}")
 
         data = dataset[self._on]
-        if self._metric is metric.mean:
-            datasetMetric = dataset.evaluate(self._metric, self._on)
-            subsetMetric = (data.T @ z) / size # constant size fixed
+        datasetMetric = dataset.evaluate(self._metric, self._on)
+
+        if self._metric in (metric.mean, metric.sum):
+            divisor = size if self._metric is metric.mean else 1
+            subsetMetric = (data.T @ z) / divisor # constant size fixed
 
             # per-feature absolute differences linearized with nonnegative t
             t = model.addMVar(data.shape[1])
@@ -126,25 +133,70 @@ class Preserve(Objective):
             model.addConstr(t >= datasetMetric - subsetMetric)
             return t.sum()
 
-        # a subset's range sits inside the dataset's, so the error is the
-        # span lost, with the subset's exact extremes as max and min over
-        # each item's value if selected and a neutral end if not
+        if self._metric is metric.variance:
+            # a subset's variance is its mean of squares less its squared
+            # mean, so the squared-mean term makes the model nonconvex
+            model.Params.NonConvex = 2
+            means = model.addMVar(
+                data.shape[1], lb=data.min(axis=0), ub=data.max(axis=0))
+            model.addConstr(means == (data.T @ z) / size)
+            subsetMetric = (np.square(data).T @ z) / size - means * means
+
+            t = model.addMVar(data.shape[1])
+            model.addConstr(t >= subsetMetric - datasetMetric)
+            model.addConstr(t >= datasetMetric - subsetMetric)
+            return t.sum()
+
+        # a subset's extremes sit inside the dataset's, so the error is the
+        # span lost at the ends the metric reads, with the subset's exact
+        # extremes as max and min over each item's value if selected and a
+        # neutral end if not
         lows = data.min(axis=0)
         highs = data.max(axis=0)
         error = 0
         for feature in range(data.shape[1]):
             column = data[:, feature]
             low, high = float(lows[feature]), float(highs[feature])
-            ends = []
-            for filler, extreme in ((low, model.addGenConstrMax),
-                                    (high, model.addGenConstrMin)):
+            ends = {}
+            for name, filler, extreme in (("max", low, model.addGenConstrMax),
+                                          ("min", high, model.addGenConstrMin)):
+                if self._metric is not metric.range and \
+                        name != self._metric.__name__:
+                    continue
                 values = model.addMVar(len(column), lb=low, ub=high)
                 model.addConstr(values == column * z + filler * (1 - z))
                 end = model.addVar(lb=low, ub=high)
                 extreme(end, values.tolist())
-                ends.append(end)
-            error += (high - low) - (ends[0] - ends[1])
+                ends[name] = end
+            if self._metric is metric.range:
+                error += (high - low) - (ends["max"] - ends["min"])
+            elif self._metric is metric.max:
+                error += high - ends["max"]
+            else:
+                error += ends["min"] - low
         return error
+
+    def c(self, dataset: Dataset) -> dict:
+        """
+        The objective's C binding: its function name and the arrays it
+        reads, bound from the dataset
+
+        Args:
+            dataset: The dataset to apply subset selection to
+
+        Raises:
+            ValueError: If the metric or norm order has no C binding
+        """
+        if self._p != 1 or self._metric not in (metric.mean, metric.range):
+            raise ValueError(
+                f"No C binding for metric {self._metric.__name__}")
+        return {
+            "function": ("preserveMean" if self._metric is metric.mean
+                         else "preserveRange"),
+            "data": np.ascontiguousarray(dataset[self._on], dtype=float),
+            "constants": np.ascontiguousarray(
+                dataset.evaluate(self._metric, self._on), dtype=float),
+        }
 
 
 class Distinctness(Objective):
@@ -169,6 +221,27 @@ class Distinctness(Objective):
         np.fill_diagonal(distances, np.inf) # an item is not its own neighbor
 
         return -np.sum(np.min(distances, axis=1))
+
+
+class Spread(Objective):
+    """
+    Maximize the total distance between every pair of items in the subset
+    """
+
+    def __call__(
+        self,
+        subset: Subset
+    ) -> float:
+        """
+        Compute the negative sum of the subset's pairwise distances
+
+        Args:
+            subset: The subset to evaluate the spread of
+        """
+        data = subset[self._on]
+        if data.shape[0] < 2: # a lone item has no pair to spread from
+            return 0.0
+        return -float(cdist(data, data).sum() / 2)
 
 
 class Crossings(Objective):
@@ -206,6 +279,37 @@ class Crossings(Objective):
             )
         # both orders of every pair were counted, and so does the divisor
         return float(crossings / (items * (items - 1) * (features - 1)))
+
+    def mip(
+        self,
+        model: Any,
+        z: Any,
+        dataset: Dataset,
+        size: int
+    ) -> Any:
+        """
+        Express the objective as a MIP expression of z: the crossings
+        between every pair of items are constants of the data, so the
+        subset's crossing rate is a quadratic form in z
+
+        Args:
+            model: The MIP model to express the objective in
+            z: The subset decision variables, one binary per dataset item
+            dataset: The dataset to apply subset selection to
+            size: The size of the subset to select
+        """
+        data = dataset[self._on]
+        items, features = data.shape
+        counts = np.zeros((items, items))
+        for axis in range(features - 1):
+            left = data[:, axis]
+            right = data[:, axis + 1]
+            counts += (
+                np.sign(left[:, None] - left[None, :])
+                * np.sign(right[:, None] - right[None, :]) < 0
+            )
+        model.Params.NonConvex = 2 # the counts form is not positive definite
+        return (z @ counts @ z) / (size * (size - 1) * (features - 1))
 
 
 class Overdraw(Objective):
@@ -479,6 +583,8 @@ class DiscreteCoverage(Objective):
     uncovered, over a one hot encoded transform
     """
 
+    utopia = 0.0 # the best achievable value: every category covered
+
     def __call__(
         self,
         subset: Subset
@@ -512,7 +618,7 @@ class DiscreteCoverage(Objective):
             raise ValueError("Transform is not one hot encoded")
         return data.shape[1]
 
-    def encode(
+    def mip(
         self,
         model: Any,
         z: Any,
@@ -520,10 +626,10 @@ class DiscreteCoverage(Objective):
         size: int
     ) -> Any:
         """
-        Encode the objective as a MIP expression of z
+        Express the objective as a MIP expression of z
 
         Args:
-            model: The MIP model to encode the objective into
+            model: The MIP model to express the objective in
             z: The subset decision variables, one binary per dataset item
             dataset: The dataset to apply subset selection to
             size: The size of the subset to select
@@ -536,15 +642,22 @@ class DiscreteCoverage(Objective):
         model.addConstr(covered <= data.T @ z)
         return (categories - covered.sum()) / categories
 
-    def utopia(self, dataset: Dataset, size: int) -> float | None:
+    def c(self, dataset: Dataset) -> dict:
         """
-        The best achievable value is when every category is covered
+        The objective's C binding: its function name and the arrays it
+        reads, bound from the dataset
 
         Args:
-            dataset: The dataset selected from
-            size: The size of the subsets selected
+            dataset: The dataset to apply subset selection to
+
+        Raises:
+            ValueError: If the transform is not one hot encoded
         """
+        dataset.evaluate(self._categories, self._on) # validates one hot
         data = dataset[self._on]
-        if np.any(data.sum(axis=1) != 1):
-            return None
-        return max(0.0, 1.0 - size / data.shape[1])
+        return {
+            "function": "discreteCoverage",
+            "encoded": np.ascontiguousarray(data, dtype=np.uint8),
+            "scratch": np.zeros(data.shape[1], dtype=np.int64),
+        }
+

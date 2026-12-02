@@ -1,6 +1,7 @@
 # --- Imports ------------------------------------------------------------------
 
 # standard library
+import ctypes
 from typing import Callable
 
 # third party
@@ -12,6 +13,7 @@ except ImportError:
     gp = None
 
 # local files
+from . import c
 from .problem import Problem
 from .subset import Subset
 
@@ -95,14 +97,31 @@ class Greedy:
 
     variableSize = True # also solves problems that leave the size variable
 
-    def __init__(self, seed: int | None = None) -> None:
+    def __init__(
+        self,
+        seed: int | None = None,
+        compiled: bool = False,
+        start: int = 1
+    ) -> None:
         """
         Initialize a greedy swap algorithm
 
         Args:
             seed: The random seed for reproducibility
+            compiled: Whether the fixed size sweep runs through the C
+                library, reporting only the start and each kept swap
+            start: The number of random items a variable size solve
+                grows from, above any plateau the loss holds at the
+                smallest subsets
+
+        Raises:
+            ValueError: If start is less than 1
         """
+        if start < 1:
+            raise ValueError("Start is less than 1")
         self._seed = seed
+        self._compiled = compiled
+        self._start = start
 
     def __call__(
         self,
@@ -117,11 +136,57 @@ class Greedy:
             problem: The subset selection problem definition to solve
             emit: The callback which reports each evaluation and stops the run
                 when it returns False
+
+        Raises:
+            ValueError: If compiled and the problem's size is variable
         """
         if problem.size is None:
+            if self._compiled:
+                raise ValueError("Compiled sweeps need a fixed size")
             self._resize(problem, emit)
+        elif self._compiled:
+            self._native(problem, emit)
         else:
             self._sweep(problem, emit)
+
+    def _native(
+        self,
+        problem: Problem,
+        emit: Callable
+    ) -> None:
+        """
+        Runs the fixed size sweep through the compiled C library: the
+        same starting subset, item order and acceptance rule as the
+        Python sweep, reporting the start and each kept swap
+
+        Args:
+            problem: The subset selection problem definition to solve
+            emit: The callback which reports each improvement and stops
+                the run when it returns False
+        """
+        library = c.library()
+        loss = c.loss(problem.loss.c(problem.dataset), library)
+
+        rng = np.random.default_rng(self._seed)
+        length = len(problem.dataset)
+        indicator = np.zeros(length, dtype=bool)
+        members = rng.choice(length, size=problem.size, replace=False)
+        indicator[members] = True
+        order = rng.permutation(np.flatnonzero(~indicator))
+        members = np.ascontiguousarray(members, dtype=np.int64)
+        order = np.ascontiguousarray(order, dtype=np.int64)
+
+        def reporting(value):
+            chosen = np.zeros(length, dtype=bool)
+            chosen[members] = True
+            return emit(Subset(problem.dataset, chosen), float(value))
+
+        items = lambda array: array.ctypes.data_as(
+            ctypes.POINTER(ctypes.c_int64))
+        best = ctypes.c_double()
+        library.greedy(ctypes.byref(loss),
+                       items(members), problem.size, items(order),
+                       len(order), c.Report(reporting), ctypes.byref(best))
 
     def _sweep(
         self,
@@ -178,9 +243,10 @@ class Greedy:
         emit: Callable
     ) -> None:
         """
-        Grows, shrinks and swaps a subset from one random starting item,
-        keeping the changes that improve the problem's total, with ties
-        broken toward lower loss, until a full pass improves nothing
+        Grows, shrinks and swaps a subset from a few random starting
+        items, keeping the changes that improve the problem's total,
+        with ties broken toward lower loss, until a full pass improves
+        nothing
 
         Args:
             problem: The subset selection problem definition to solve
@@ -190,7 +256,8 @@ class Greedy:
         rng = np.random.default_rng(self._seed)
         length = len(problem.dataset)
         indicator = np.zeros(length, dtype=bool)
-        indicator[rng.integers(length)] = True
+        indicator[rng.choice(length, size=min(self._start, length),
+                             replace=False)] = True
         subset = Subset(problem.dataset, indicator)
 
         loss = float(problem.loss(subset))
@@ -255,12 +322,13 @@ class Greedy:
         """
         The number of evaluations a fixed size run takes: a random starting
         subset plus one per swap of each item outside the subset, with no
-        count for a variable size run, which ends when a pass stops helping
+        count for a variable size run, which ends when a pass stops helping,
+        nor for a compiled run, which reports only its improvements
 
         Args:
             problem: The problem the run would solve
         """
-        if problem.size is None:
+        if problem.size is None or self._compiled:
             return None
         size = problem.size
         return 1 + size * (len(problem.dataset) - size)
@@ -503,6 +571,7 @@ class Gurobi:
     def __init__(
         self,
         tolerance: float = 1e-4,
+        timeLimit: float | None = None,
         seed: int | None = None
     ) -> None:
         """
@@ -510,20 +579,26 @@ class Gurobi:
 
         Args:
             tolerance: The tolerance within which a loss is accepted as optimal
+            timeLimit: The solve time limit in seconds, with the best subset
+                found so far reported when it runs out
             seed: The random seed for reproducibility
 
         Raises:
             ImportError: if gurobipy is not installed
-            ValueError: If the tolerance is negative
+            ValueError: If the tolerance is negative or the time limit is
+                not positive
         """
         if gp is None:
             raise ImportError("Gurobi requires gurobipy")
         if tolerance < 0:
             raise ValueError("Tolerance is negative")
+        if timeLimit is not None and timeLimit <= 0:
+            raise ValueError("Time limit is not positive")
 
         self._environment = gp.Env(params={"OutputFlag": 0})
         self._model = None
         self._tolerance = tolerance
+        self._timeLimit = timeLimit
         self._seed = seed
 
     def __call__(
@@ -546,18 +621,20 @@ class Gurobi:
             try:
                 if self._seed is not None:
                     model.Params.Seed = self._seed
+                if self._timeLimit is not None:
+                    model.Params.TimeLimit = self._timeLimit
                 model.Params.MIPGapAbs = self._tolerance
 
                 z = model.addMVar(len(problem.dataset), vtype=gp.GRB.BINARY)
                 model.addConstr(z.sum() == problem.size)
 
-                encodedLoss = problem.loss.encode(
+                mipLoss = problem.loss.mip(
                     model = model,
                     z = z,
                     dataset = problem.dataset,
                     size = problem.size
                 )
-                model.setObjective(encodedLoss, gp.GRB.MINIMIZE)
+                model.setObjective(mipLoss, gp.GRB.MINIMIZE)
 
                 stopped = False
                 def callback(model, where):

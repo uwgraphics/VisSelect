@@ -79,11 +79,40 @@ class TestPreserve(ObjectiveTestCase):
         with self.assertRaises(TypeError):
             objective.Preserve("mean")
 
-    def testEncodeUnsupported(self):
-        """Test that encoding a metric without an encoding raises the name"""
+    def testMipUnsupported(self):
+        """Test that a metric without a MIP expression raises the name"""
+        preserve = objective.Preserve(metric.hull)
+        with self.assertRaisesRegex(ValueError, "hull"):
+            preserve.mip(None, None, self.dataset, 2)
+
+    def testC(self):
+        """Test that the C functions measure exactly as the class does"""
+        import ctypes
+        from visselect import c
+        rng = np.random.default_rng(1)
+        dataset = Dataset(rng.normal(size=(30, 4)))
+        for measure in (metric.mean, metric.range):
+            preserve = objective.Preserve(measure)
+            binding = preserve.c(dataset)
+            function = getattr(c.library(), binding["function"])
+            function.restype = ctypes.c_double
+            bound = c.objective(binding)
+            for _ in range(5):
+                members = rng.choice(30, size=6, replace=False)
+                indicator = np.isin(np.arange(30), members)
+                measured = function(
+                    np.ascontiguousarray(members, dtype=np.int64).ctypes
+                    .data_as(ctypes.POINTER(ctypes.c_int64)),
+                    ctypes.c_int64(6), ctypes.byref(bound))
+                self.assertAlmostEqual(
+                    measured, preserve(Subset(dataset, indicator)),
+                    places=12)
+
+    def testCUnsupported(self):
+        """Test that a metric without a C binding raises the name"""
         preserve = objective.Preserve(metric.variance)
         with self.assertRaisesRegex(ValueError, "variance"):
-            preserve.encode(None, None, self.dataset, 2)
+            preserve.c(self.dataset)
 
 class TestDistinctness(ObjectiveTestCase):
     """
@@ -101,6 +130,24 @@ class TestDistinctness(ObjectiveTestCase):
         dataset = Dataset(np.array([[0.0], [1.0], [3.0]]))
         subset = Subset(dataset, np.array([True, False, False]))
         self.assertEqual(objective.Distinctness()(subset), 0.0)
+
+
+class TestSpread(ObjectiveTestCase):
+    """
+    Test the spread objective class
+    """
+
+    def testPairwiseDistances(self):
+        """Test that every pair's distance is summed once"""
+        dataset = Dataset(np.array([[0.0], [1.0], [3.0]]))
+        subset = Subset(dataset, np.array([True, True, True]))
+        self.assertEqual(objective.Spread()(subset), -(1 + 3 + 2))
+
+    def testLoneItem(self):
+        """Test that a single item, with no pair, has no spread"""
+        dataset = Dataset(np.array([[0.0], [1.0], [3.0]]))
+        subset = Subset(dataset, np.array([True, False, False]))
+        self.assertEqual(objective.Spread()(subset), 0.0)
 
 
 
@@ -360,6 +407,28 @@ class TestDiscreteCoverage(unittest.TestCase):
         self.assertEqual(
             coverage(Subset(dataset, np.array([True, False, True]))), 0.0)
 
+    def testC(self):
+        """Test that the C function measures exactly as the class does"""
+        import ctypes
+        from visselect import c
+        rng = np.random.default_rng(0)
+        data = (rng.random((30, 8)) < 0.3).astype(float)
+        dataset = Dataset(data)
+        coverage = objective.DiscreteCoverage()
+        binding = coverage.c(dataset)
+        function = getattr(c.library(), binding["function"])
+        function.restype = ctypes.c_double
+        bound = c.objective(binding)
+        for _ in range(5):
+            members = rng.choice(30, size=6, replace=False)
+            indicator = np.isin(np.arange(30), members)
+            measured = function(
+                np.ascontiguousarray(members, dtype=np.int64).ctypes
+                .data_as(ctypes.POINTER(ctypes.c_int64)),
+                ctypes.c_int64(6), ctypes.byref(bound))
+            self.assertAlmostEqual(
+                measured, coverage(Subset(dataset, indicator)), places=12)
+
     def testEncoded(self):
         """Test coverage over a discretized and encoded transform"""
         dataset = Dataset(np.array([[0.0], [5.0], [10.0]]))
@@ -372,17 +441,10 @@ class TestDiscreteCoverage(unittest.TestCase):
             coverage(Subset(dataset, np.array([True, True, False]))), 0.0)
 
     def testUtopia(self):
-        """Test the declared optima: full coverage, or one item per
-        category when the size runs short, and zero for the geometry"""
-        dataset = Dataset(np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
-        coverage = objective.DiscreteCoverage()
-        self.assertEqual(coverage.utopia(dataset, 2), 0.0)
-        self.assertEqual(coverage.utopia(dataset, 1), 0.5)
-
-        # an item covering several categories leaves no closed form
-        twoHot = Dataset(np.array([[1.0, 0.0, 0.0, 1.0],
-                                   [0.0, 1.0, 1.0, 0.0]]))
-        self.assertIsNone(coverage.utopia(twoHot, 1))
+        """Test the declared optima: every objective whose perfect
+        value is zero says so, whatever the subset size can reach"""
+        self.assertEqual(objective.DiscreteCoverage.utopia, 0.0)
+        self.assertEqual(objective.Preserve.utopia, 0.0)
         self.assertEqual(objective.Crossings.utopia, 0.0)
         self.assertEqual(objective.Overdraw.utopia, 0.0)
 

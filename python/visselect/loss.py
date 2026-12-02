@@ -83,7 +83,7 @@ class Loss:
             vector = (vector - self._utopia) / (self._nadir - self._utopia)
         return self._scalarization(vector)
 
-    def encode(
+    def mip(
         self,
         model: Any,
         z: Any,
@@ -91,34 +91,75 @@ class Loss:
         size: int
     ) -> Any:
         """
-        Encode the loss as the scalarization of the objectives' MIP expressions
+        Express the loss as the scalarization of the objectives' MIP
+        expressions
 
         Args:
-            model: The MIP model to encode the loss into
+            model: The MIP model to express the loss in
             z: The subset decision variables, one binary per dataset item
             dataset: The dataset to apply subset selection to
             size: The size of the subset to select
 
         Raises:
-            ValueError: If any objective has no encoding
+            ValueError: If any objective has no MIP expression
         """
-        noEncoding = []
-        encoding = []
+        missing = []
+        expressions = []
         for objective in self._objectives:
-            if not hasattr(objective, "encode"):
-                noEncoding.append(getattr(objective, "__name__", type(objective).__name__))
+            if not hasattr(objective, "mip"):
+                missing.append(getattr(objective, "__name__", type(objective).__name__))
             else:
-                encoding.append(objective.encode(model, z, dataset, size))
-        if noEncoding:
-            raise ValueError(f"No encoding for {', '.join(noEncoding)}")
+                expressions.append(objective.mip(model, z, dataset, size))
+        if missing:
+            raise ValueError(f"No MIP expression for {', '.join(missing)}")
 
         if self._utopia is not None: # the same affine map evaluation applies
-            encoding = [
+            expressions = [
                 (expression - utopia) / (nadir - utopia)
                 for expression, utopia, nadir
-                in zip(encoding, self._utopia, self._nadir)
+                in zip(expressions, self._utopia, self._nadir)
             ]
-        return self._scalarization.encode(model, encoding)
+        return self._scalarization.mip(model, expressions)
+
+    def c(self, dataset: Dataset) -> dict:
+        """
+        The loss's C description: the objectives' bindings, with the
+        scalarization's weights and combiner and the loss's bounds
+
+        Args:
+            dataset: The dataset to apply subset selection to
+
+        Raises:
+            ValueError: If any objective has no C binding, or weights
+                and objectives lengths differ
+        """
+        missing = []
+        bindings = []
+        for objective in self._objectives:
+            if not hasattr(objective, "c"):
+                missing.append(getattr(objective, "__name__",
+                                       type(objective).__name__))
+            else:
+                bindings.append(objective.c(dataset))
+        if missing:
+            raise ValueError(f"No C binding for {', '.join(missing)}")
+
+        combiner = self._scalarization.c()
+        weights = combiner["weights"]
+        if weights is None:
+            weights = np.ones(len(bindings))
+        if len(weights) != len(bindings):
+            raise ValueError("Lengths of weights and objectives vectors"
+                             " differ")
+        bounds = lambda values: (None if values is None else
+                                 np.ascontiguousarray(values, dtype=float))
+        return {
+            "objectives": bindings,
+            "weights": np.ascontiguousarray(weights, dtype=float),
+            "maximum": combiner["maximum"],
+            "utopia": bounds(self._utopia),
+            "nadir": bounds(self._nadir),
+        }
 
     def __len__(self) -> int:
         """

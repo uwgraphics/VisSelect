@@ -353,7 +353,8 @@ class TestServer(unittest.TestCase):
         self.server.generate({"generator": "normal",
                               "settings": {"size": (20, 2), "seed": 0}})
         request = dict(self.request)
-        request["objectives"] = [self.request["objectives"][0]]
+        # distinctness declares no utopia, so it must be solved for
+        request["objectives"] = [self.request["objectives"][1]]
         def statuses():
             self.server.worker.join(timeout=10)
             return [m["status"] for m in self.messages()]
@@ -399,8 +400,9 @@ class TestServer(unittest.TestCase):
         problem = Problem(self.server.dataset,
                           Loss([objective.Preserve(metric.mean)]), 5)
         self.server.run(Solver(broken), problem)
-        self.assertEqual(self.messages(),
-                         [{"status": "failed", "error": "broken algorithm"}])
+        self.assertEqual(self.messages(), # the free calibration
+                         [{"status": "calibrated"}, # of the declared goal
+                          {"status": "failed", "error": "broken algorithm"}])
 
     def testStopInterrupts(self):
         """Test that stop also interrupts an algorithm that supports it"""

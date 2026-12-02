@@ -133,7 +133,7 @@ class TestGreedy(AlgorithmTestCase):
         """Test that trying every swap finds the best size one subset exactly"""
         dataset = Dataset(np.array([[0.0], [1.0], [10.0]]))
         problem = Problem(dataset, self.loss, size=1)
-        results = Solver(Greedy(seed=0))(problem)
+        results = Solver(Greedy(seed=0))(problem, calibrate=False)
         # the item closest to the mean of 11/3 is item 1, with loss 8/3
         np.testing.assert_array_equal(results.subset.indicator,
                                       [False, True, False])
@@ -191,6 +191,18 @@ class TestGreedy(AlgorithmTestCase):
         results = Solver(Greedy(seed=0))(problem)
         self.assertEqual(results.loss, 1.0) # the size once feasible
         self.assertEqual(results.subset.indicator.sum(), 1)
+
+    def testResizeStart(self):
+        """Test that a variable run grows from the starting size, which
+        carries it over a loss plateau at the smallest subsets"""
+        rng = np.random.default_rng(0)
+        dataset = Dataset(rng.random((30, 2)))
+        problem = Problem(dataset, Loss([objective.Preserve(metric.hull)]),
+                          epsilon=1e-6)
+        results = Solver(Greedy(seed=0, start=3))(problem)
+        self.assertLessEqual(float(problem.loss(results.subset)), 1e-6)
+        with self.assertRaises(ValueError):
+            Greedy(start=0)
 
     def testResizeStop(self):
         """Test that returning False stops a variable run at any point"""
@@ -311,6 +323,68 @@ class TestGenetic(AlgorithmTestCase):
         self.assertEqual(len(results.subset), self.problem.size)
 
 @unittest.skipUnless(GUROBI, "gurobipy is not installed")
+class TestGreedyCompiled(unittest.TestCase):
+    """
+    Test the compiled path of the greedy algorithm
+    """
+
+    def setUp(self):
+        """Create a one hot problem the C coverage objective can bind"""
+        rng = np.random.default_rng(3)
+        self.dataset = Dataset((rng.random((40, 8)) < 0.2).astype(float))
+        self.loss = Loss([objective.DiscreteCoverage()])
+        self.problem = Problem(self.dataset, self.loss, size=6)
+
+    def testParity(self):
+        """Test that the compiled sweep makes the Python sweep's choices"""
+        for seed in range(3):
+            python = Solver(Greedy(seed=seed))(self.problem, log=False,
+                                               calibrate=False)
+            compiled = Solver(Greedy(seed=seed, compiled=True))(
+                self.problem, log=False, calibrate=False)
+            self.assertEqual(compiled.loss, python.loss)
+            np.testing.assert_array_equal(compiled.subset.indicator,
+                                          python.subset.indicator)
+
+    def testScalarized(self):
+        """Test weighted, bounded Chebyshev blends against the Loss"""
+        loss = Loss([objective.DiscreteCoverage(),
+                     objective.DiscreteCoverage()],
+                    scalarization.Chebyshev([2.0, 0.5]),
+                    utopia=[0.0, 0.0], nadir=[1.0, 2.0])
+        problem = Problem(self.dataset, loss, size=6)
+        results = Solver(Greedy(seed=7, compiled=True))(
+            problem, log=False, calibrate=False)
+        self.assertAlmostEqual(results.loss, float(loss(results.subset)),
+                               places=12)
+
+    def testBlend(self):
+        """Test the experiments' three term blend against the Python
+        sweep: preserve range and mean on the data, coverage one hot"""
+        rng = np.random.default_rng(11)
+        dataset = Dataset(rng.uniform(0.0, 5.0, size=(50, 3)))
+        encoded = np.zeros((50, 6))
+        bins = np.minimum((dataset["data"][:, 0] * 1.2).astype(int), 5)
+        encoded[np.arange(50), bins] = 1.0
+        dataset["encoded"] = encoded
+        loss = Loss([objective.Preserve(metric.range),
+                     objective.Preserve(metric.mean),
+                     objective.DiscreteCoverage(on="encoded")],
+                    scalarization.WeightedSum([1.0, 1.0, 1.0]))
+        problem = Problem(dataset, loss, size=6)
+        python = Solver(Greedy(seed=2))(problem, log=False,
+                                        calibrate=False)
+        compiled = Solver(Greedy(seed=2, compiled=True))(
+            problem, log=False, calibrate=False)
+        self.assertAlmostEqual(compiled.loss, python.loss, places=10)
+
+    def testVariableRaises(self):
+        """Test that a variable size problem refuses the compiled path"""
+        problem = Problem(self.dataset, self.loss, epsilon=0.5)
+        with self.assertRaisesRegex(ValueError, "fixed size"):
+            Greedy(compiled=True)(problem, lambda subset, loss: True)
+
+
 class TestGurobi(unittest.TestCase):
     """
     Test the Gurobi optimization algorithm
@@ -335,8 +409,20 @@ class TestGurobi(unittest.TestCase):
 
     def testOptimal(self):
         """Test that the solve finds the exact brute force minimum loss"""
-        results = Solver(Gurobi(tolerance=0, seed=0))(self.problem)
+        results = Solver(Gurobi(tolerance=0, seed=0))(
+            self.problem, calibrate=False)
         self.assertAlmostEqual(results.loss, self.bruteForce(self.problem))
+
+    def testTimeLimit(self):
+        """Test that a time limited solve still reports a valid subset"""
+        results = Solver(Gurobi(timeLimit=10, seed=0))(self.problem)
+        self.assertEqual(int(results.subset.indicator.sum()),
+                         self.problem.size)
+
+    def testTimeLimitPositive(self):
+        """Test that a non positive time limit is rejected"""
+        with self.assertRaises(ValueError):
+            Gurobi(timeLimit=0)
 
     def testWeighted(self):
         """Test that weighted objectives solve to the brute force minimum"""
@@ -362,7 +448,32 @@ class TestGurobi(unittest.TestCase):
         """Test that preserving the range solves to the brute force minimum"""
         loss = Loss([objective.Preserve(metric.range)])
         problem = Problem(self.dataset, loss, size=3)
-        results = Solver(Gurobi(tolerance=0))(problem)
+        results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
+        self.assertAlmostEqual(results.loss, self.bruteForce(problem))
+
+    def testLinearMetrics(self):
+        """Test that preserving sum, max and min solve to the brute force
+        minimum"""
+        for preserved in (metric.sum, metric.max, metric.min):
+            loss = Loss([objective.Preserve(preserved)])
+            problem = Problem(self.dataset, loss, size=3)
+            results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
+            self.assertAlmostEqual(results.loss, self.bruteForce(problem),
+                                   msg=preserved.__name__)
+
+    def testVariance(self):
+        """Test that preserving the variance solves to the brute force
+        minimum"""
+        loss = Loss([objective.Preserve(metric.variance)])
+        problem = Problem(self.dataset, loss, size=3)
+        results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
+        self.assertAlmostEqual(results.loss, self.bruteForce(problem))
+
+    def testCrossings(self):
+        """Test that minimizing crossings solves to the brute force minimum"""
+        loss = Loss([objective.Crossings()])
+        problem = Problem(self.dataset, loss, size=3)
+        results = Solver(Gurobi(tolerance=0))(problem, calibrate=False)
         self.assertAlmostEqual(results.loss, self.bruteForce(problem))
 
     def testRangeSigns(self):
@@ -374,7 +485,8 @@ class TestGurobi(unittest.TestCase):
             problem = Problem(Dataset(data),
                               Loss([objective.Preserve(metric.range)]),
                               size=3)
-            results = Solver(Gurobi(tolerance=0))(problem)
+            results = Solver(Gurobi(tolerance=0))(
+                problem, calibrate=False)
             self.assertAlmostEqual(results.loss, self.bruteForce(problem),
                                    msg=f"shifted by {shift}")
 
@@ -420,7 +532,7 @@ class TestGurobi(unittest.TestCase):
         with gurobipy.Env(params={"OutputFlag": 0}) as environment, \
              gurobipy.Model(env=environment) as model:
             expression = model.addVar(lb=-4.0, ub=-2.0) # a negative loss
-            bound = scalarization.Chebyshev().encode(model, [expression])
+            bound = scalarization.Chebyshev().mip(model, [expression])
             model.setObjective(bound)
             model.optimize()
             self.assertEqual(model.ObjVal, -4.0)
@@ -468,14 +580,14 @@ class TestGurobi(unittest.TestCase):
         gurobi drops a terminate request that arrives before optimize"""
         gurobi = Gurobi(tolerance=0, seed=0)
         mean = objective.Preserve(metric.mean)
-        class StopsDuringEncode:
-            """Stops the solve while encoding, before optimization begins"""
+        class StopsDuringMip:
+            """Stops the solve while building, before optimization begins"""
             def __call__(self, subset):
                 return mean(subset)
-            def encode(self, model, z, dataset, size):
+            def mip(self, model, z, dataset, size):
                 gurobi.stop()
-                return mean.encode(model, z, dataset, size)
-        problem = Problem(self.dataset, Loss([StopsDuringEncode()]), 3)
+                return mean.mip(model, z, dataset, size)
+        problem = Problem(self.dataset, Loss([StopsDuringMip()]), 3)
         results = Solver(gurobi)(problem)
         self.assertEqual(results._status, "finished")
         self.assertAlmostEqual(results.loss, self.bruteForce(problem))

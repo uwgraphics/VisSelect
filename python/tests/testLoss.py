@@ -103,20 +103,20 @@ class TestLossNormalized(LossTestCase):
         with self.assertRaisesRegex(ValueError, "not above"):
             Loss([self.mean], utopia=[1.0], nadir=[1.0])
 
-    def testNormalizedEncode(self):
-        """Test that encoding applies the same affine map to each term"""
-        class Stub: # an objective whose encoding is a plain number
+    def testNormalizedMip(self):
+        """Test that the MIP applies the same affine map to each term"""
+        class Stub: # an objective whose MIP expression is a plain number
             def __init__(self, value):
                 self.value = value
             def __call__(self, subset):
                 return self.value
-            def encode(self, model, z, dataset, size):
+            def mip(self, model, z, dataset, size):
                 return self.value
         linear = scalarization.WeightedSum([1.0, 1.0])
         loss = Loss([Stub(4.0), Stub(30.0)], linear,
                     utopia=[0.0, 10.0], nadir=[8.0, 50.0])
-        encoded = loss.encode(None, None, self.dataset, 2)
-        self.assertEqual(encoded, 0.5 + 0.5) # each term halfway, summed
+        expression = loss.mip(None, None, self.dataset, 2)
+        self.assertEqual(expression, 0.5 + 0.5) # each term halfway, summed
 
 
 class TestLossProperties(LossTestCase):
