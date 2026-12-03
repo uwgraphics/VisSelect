@@ -17,6 +17,9 @@ test = ["pandas", "coverage"]
 exact = ["gurobipy"]
 emd = ["pot"]
 
+[tool.setuptools.packages.find]
+where = ["python"]
+
 [tool.coverage.run]
 source = ["python/visselect"]
 branch = true
